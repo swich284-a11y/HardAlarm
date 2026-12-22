@@ -37,7 +37,6 @@ class PowerGuardService : AccessibilityService() {
                 AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS or
                 AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             info.notificationTimeout = 80
-            info.description = getString(R.string.power_guard_description)
             serviceInfo = info
         } catch (_: Exception) {
         }

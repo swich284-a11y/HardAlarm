@@ -49,8 +49,7 @@ class BarcodeRegisterActivity : AppCompatActivity() {
         }
 
         val header = TextView(this).apply {
-            text = "Наведи камеру на штрих-код или QR-код
-(например, тюбик пасты в ванной)"
+            text = "Наведи камеру на штрих-код или QR-код\n(например, тюбик пасты в ванной)"
             setTextColor(Color.WHITE)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
