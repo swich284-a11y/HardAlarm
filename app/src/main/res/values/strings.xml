@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HardAlarm</string>
+    <string name="power_guard_label">HardAlarm — защита от выключения</string>
+    <string name="power_guard_description">Пока звонок будильника активен, сервис не даёт открыть меню выключения и перехватывает кнопку питания. Когда будильник не звонит, сервис ничего не делает.</string>
+</resources>
