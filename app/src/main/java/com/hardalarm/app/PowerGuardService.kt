@@ -10,20 +10,6 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
-/**
- * Best-effort guard against switching the phone off while an alarm is ringing.
- *
- * Android does not allow a normal app to block the hardware power menu reliably.
- * This AccessibilityService (which the user enables once in system settings) does two things
- * while [AlarmRingService.isServiceRunning] is true:
- *  1. consumes the POWER key events, so a long press / single press does not open the
- *     power menu (on devices that route it through the accessibility input filter);
- *  2. watches system windows for the global actions / power menu and immediately sends
- *     GLOBAL_ACTION_BACK, closing it if it did appear.
- *
- * The alarm also survives and restarts after a reboot (see BootReceiver), so even if the
- * user manages to power off, the alarm rings again right after boot.
- */
 class PowerGuardService : AccessibilityService() {
 
     override fun onServiceConnected() {
@@ -60,7 +46,6 @@ class PowerGuardService : AccessibilityService() {
         if (event == null) return false
         if (event.keyCode == KeyEvent.KEYCODE_POWER || event.keyCode == KeyEvent.KEYCODE_ENDCALL) {
             if (AlarmRingService.isServiceRunning) {
-                // Swallow the power key while the alarm is active.
                 return true
             }
         }
@@ -91,7 +76,6 @@ class PowerGuardService : AccessibilityService() {
             hay.contains("выключ") || hay.contains("power off") || hay.contains("power menu")
         ) return true
 
-        // Look at the visible system windows' text as well (some OEM menus send no text).
         try {
             for (w in windows) {
                 val root: AccessibilityNodeInfo = w.root ?: continue

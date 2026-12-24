@@ -19,7 +19,9 @@ object MissionGenerator {
         "дисциплина решает когда мотивация спит",
         "сегодня отличный день чтобы все успеть",
         "выключай лень и включай голову",
-        "хватит спать пора делать дела"
+        "хватит спать пора делать дела",
+        "свежая голова важнее лишнего сна",
+        "каждое утро это шанс стать сильнее"
     )
 
     fun generateMath(difficulty: MathDifficulty): MathProblem {
@@ -32,7 +34,7 @@ object MissionGenerator {
                 } else {
                     val big = maxOf(a, b)
                     val small = minOf(a, b)
-                    MathProblem("$big - $small", big - small)
+                    MathProblem("$big − $small", big - small)
                 }
             }
             MathDifficulty.MEDIUM -> {
@@ -43,7 +45,7 @@ object MissionGenerator {
                     1 -> {
                         val big = maxOf(a, b) + 12
                         val small = minOf(a, b)
-                        MathProblem("$big - $small", big - small)
+                        MathProblem("$big − $small", big - small)
                     }
                     else -> {
                         val x = Random.nextInt(6, 15)
@@ -61,7 +63,7 @@ object MissionGenerator {
                 } else {
                     val prod = a * b
                     val sub = Random.nextInt(9, (prod - 5).coerceAtLeast(10))
-                    MathProblem("$a × $b - $sub", prod - sub)
+                    MathProblem("$a × $b − $sub", prod - sub)
                 }
             }
             MathDifficulty.HELL -> {
@@ -71,7 +73,7 @@ object MissionGenerator {
                 if (Random.nextBoolean()) {
                     MathProblem("$a × $b + $c", a * b + c)
                 } else {
-                    MathProblem("$a × $b - $c", a * b - c)
+                    MathProblem("$a × $b − $c", a * b - c)
                 }
             }
         }
@@ -88,7 +90,10 @@ object MissionGenerator {
         } else {
             (5 + roundIndex / 2).coerceAtMost(9)
         }
-        val indices = (0 until total).shuffled().take(count)
-        return indices.toSet()
+        return (0 until total).shuffled().take(count).toSet()
+    }
+
+    fun generateOrderNumbers(gridSize: Int): List<Int> {
+        return (1..(gridSize * gridSize)).shuffled()
     }
 }

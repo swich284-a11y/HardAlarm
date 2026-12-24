@@ -3,16 +3,18 @@ package com.hardalarm.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -27,9 +29,13 @@ import java.util.concurrent.Executors
 
 class BarcodeRegisterActivity : AppCompatActivity() {
 
+    private lateinit var appTheme: AppTheme
     private lateinit var previewView: PreviewView
+    private lateinit var torchBtn: TextView
     private val cameraExecutor = Executors.newSingleThreadExecutor()
     private var captured = false
+    private var boundCamera: Camera? = null
+    private var torchEnabled = false
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -42,31 +48,109 @@ class BarcodeRegisterActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        appTheme = ThemeManager.current(this)
+        applyThemeSystemBars(appTheme)
+
+        val frame = FrameLayout(this)
+        frame.addView(
+            GlowBackground(this, appTheme),
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Palette.bg)
         }
+        root.applySystemBarInsets(dp(20), dp(16), dp(20), dp(24))
 
-        val header = TextView(this).apply {
-            text = "Наведи камеру на штрих-код или QR-код\n(например, тюбик пасты в ванной)"
-            setTextColor(Color.WHITE)
-            textSize = 15f
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        topRow.addView(TextView(this).apply {
+            text = "←"
+            setTextColor(appTheme.text)
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(32, 48, 32, 32)
+            background = roundedDrawable(appTheme.surface, 14, appTheme.stroke, 1)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) }
+            setOnClickListener { finish() }
+        })
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        root.addView(header)
+        titleCol.addView(labelCaps("ПРИВЯЗКА ПРЕДМЕТА", appTheme.accent, 10.5f))
+        titleCol.addView(TextView(this).apply {
+            text = "Наведи на штрих-код или QR"
+            setTextColor(appTheme.text)
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+        })
+        topRow.addView(titleCol)
 
-        previewView = PreviewView(this).apply {
+        torchBtn = TextView(this).apply {
+            text = "🔦"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            background = roundedDrawable(appTheme.surface, 14, appTheme.stroke, 1)
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            visibility = View.GONE
+            setOnClickListener {
+                torchEnabled = !torchEnabled
+                boundCamera?.cameraControl?.enableTorch(torchEnabled)
+                background = roundedDrawable(
+                    if (torchEnabled) appTheme.accentSoft else appTheme.surface,
+                    14,
+                    if (torchEnabled) appTheme.accent else appTheme.stroke,
+                    1
+                )
+            }
+        }
+        topRow.addView(torchBtn)
+        root.addView(topRow)
+
+        root.addView(TextView(this).apply {
+            text = "Например, тюбик пасты, шампунь или банку кофе — чтобы утром пришлось встать с кровати."
+            setTextColor(appTheme.muted)
+            textSize = 13f
+            setPadding(0, 0, 0, dp(14))
+        })
+
+        val previewFrame = FrameLayout(this).apply {
+            background = roundedDrawable(appTheme.surface, 24, appTheme.stroke, 2)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
         }
-        root.addView(previewView)
-        setContentView(root)
+        previewView = PreviewView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            clipRoundedCorners(20)
+        }
+        previewFrame.addView(previewView)
+        root.addView(previewFrame)
+
+        frame.addView(
+            root,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(frame)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -117,7 +201,11 @@ class BarcodeRegisterActivity : AppCompatActivity() {
                 }
 
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                val cam = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                boundCamera = cam
+                if (cam.cameraInfo.hasFlashUnit()) {
+                    torchBtn.visibility = View.VISIBLE
+                }
             } catch (e: Exception) {
                 Toast.makeText(this, "Не удалось запустить камеру: ${e.message}", Toast.LENGTH_LONG).show()
                 finish()

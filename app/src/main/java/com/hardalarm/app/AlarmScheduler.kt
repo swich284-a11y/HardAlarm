@@ -5,7 +5,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 object AlarmScheduler {
     const val EXTRA_ALARM_ID = "extra_alarm_id"
@@ -112,9 +115,19 @@ object AlarmScheduler {
         }
     }
 
-    fun computeNextTriggerMillis(alarm: AlarmItem, now: Calendar = Calendar.getInstance()): Long? {
+    fun computeNextTriggerMillis(
+        alarm: AlarmItem,
+        now: Calendar = Calendar.getInstance(),
+        ignoreSkip: Boolean = false
+    ): Long? {
+        val baseMillis = if (!ignoreSkip && alarm.skipNextUntilMillis > now.timeInMillis) {
+            alarm.skipNextUntilMillis
+        } else {
+            now.timeInMillis
+        }
+
         val candidate = Calendar.getInstance().apply {
-            timeInMillis = now.timeInMillis
+            timeInMillis = baseMillis
             set(Calendar.HOUR_OF_DAY, alarm.hour)
             set(Calendar.MINUTE, alarm.minute)
             set(Calendar.SECOND, 0)
@@ -122,7 +135,7 @@ object AlarmScheduler {
         }
 
         if (alarm.repeatDays.isEmpty()) {
-            if (candidate.timeInMillis <= now.timeInMillis + 1000L) {
+            if (candidate.timeInMillis <= baseMillis + 1000L) {
                 candidate.add(Calendar.DAY_OF_YEAR, 1)
             }
             return candidate.timeInMillis
@@ -134,31 +147,45 @@ object AlarmScheduler {
                 add(Calendar.DAY_OF_YEAR, dayOffset)
             }
             val isoDay = calendarDayToIso(check.get(Calendar.DAY_OF_WEEK))
-            if (alarm.repeatDays.contains(isoDay) && check.timeInMillis > now.timeInMillis + 1000L) {
+            if (alarm.repeatDays.contains(isoDay) && check.timeInMillis > baseMillis + 1000L) {
                 return check.timeInMillis
             }
         }
         return null
     }
 
-    fun findSoonestAlarmMillis(context: Context): Long? {
+    fun findNextUpcomingAlarm(context: Context): Pair<AlarmItem, Long>? {
         val now = Calendar.getInstance()
         return AlarmRepository.loadAll(context)
             .filter { it.enabled }
-            .mapNotNull { computeNextTriggerMillis(it, now) }
-            .minOrNull()
+            .mapNotNull { a -> computeNextTriggerMillis(a, now)?.let { a to it } }
+            .minByOrNull { it.second }
     }
 
     fun formatTimeUntil(targetMillis: Long): String {
-        val diffMin = ((targetMillis - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+        val diffMs = (targetMillis - System.currentTimeMillis()).coerceAtLeast(0L)
+        val diffMin = ((diffMs + 59_999L) / 60_000L).coerceAtLeast(1L)
         val days = diffMin / (24 * 60)
         val hours = (diffMin % (24 * 60)) / 60
         val mins = diffMin % 60
         return buildString {
             if (days > 0) append("${days} д ")
             if (hours > 0) append("${hours} ч ")
-            append("${mins} мин")
+            if (mins > 0 || (days == 0L && hours == 0L)) append("${mins} мин")
         }.trim()
+    }
+
+    fun formatShortDayAndTime(targetMillis: Long): String {
+        val fmt = SimpleDateFormat("EE, HH:mm", Locale("ru"))
+        return fmt.format(Date(targetMillis))
+            .replaceFirstChar { it.uppercase() }
+    }
+
+    fun computeTimeAfterMinutes(minutesFromNow: Int): Pair<Int, Int> {
+        val cal = Calendar.getInstance().apply {
+            add(Calendar.MINUTE, minutesFromNow)
+        }
+        return cal.get(Calendar.HOUR_OF_DAY) to cal.get(Calendar.MINUTE)
     }
 
     private fun calendarDayToIso(calDay: Int): Int = when (calDay) {

@@ -14,10 +14,12 @@ class AlarmReceiver : BroadcastReceiver() {
         val alarm = AlarmRepository.getById(context, alarmId) ?: return
 
         if (!isTest) {
+            alarm.skipNextUntilMillis = 0L
             if (alarm.repeatDays.isEmpty()) {
                 alarm.enabled = false
                 AlarmRepository.upsert(context, alarm)
             } else {
+                AlarmRepository.upsert(context, alarm)
                 AlarmScheduler.schedule(context, alarm)
             }
         }

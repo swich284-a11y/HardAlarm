@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -30,11 +32,13 @@ class AlarmRingService : Service() {
     private var toneGenerator: ToneGenerator? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var currentAlarm: AlarmItem? = null
     private var currentIsTest: Boolean = false
     private var isActive = false
+    private var ringStartMillis: Long = 0L
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -45,6 +49,20 @@ class AlarmRingService : Service() {
                 enforceVolume(alarm.volumePercent)
             }
 
+            if (alarm.forcePhoneSpeaker) {
+                enforcePhoneSpeakerRouting(mediaPlayer)
+            }
+
+            if (alarm.gradualVolume && mediaPlayer != null) {
+                val elapsed = (System.currentTimeMillis() - ringStartMillis).coerceAtLeast(0L)
+                val t = (elapsed.toFloat() / GRADUAL_DURATION_MS.toFloat()).coerceIn(0f, 1f)
+                val level = 0.14f + 0.86f * t * t
+                try {
+                    mediaPlayer?.setVolume(level, level)
+                } catch (_: Exception) {
+                }
+            }
+
             if (toneGenerator != null && mediaPlayer == null) {
                 try {
                     toneGenerator?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 900)
@@ -52,12 +70,11 @@ class AlarmRingService : Service() {
                 }
             }
 
-            // Anti-cheat: if user minimized or left RingActivity, bring it right back
             if (alarm.antiCheat && !RingActivity.isRingScreenVisible && !RingActivity.isRequestingPermission) {
                 launchRingActivity(alarm.id, currentIsTest)
             }
 
-            handler.postDelayed(this, 800L)
+            handler.postDelayed(this, 600L)
         }
     }
 
@@ -74,7 +91,7 @@ class AlarmRingService : Service() {
                 val isTest = intent.getBooleanExtra(AlarmScheduler.EXTRA_IS_TEST, false)
                 val alarm = AlarmRepository.getById(this, alarmId)
                 if (alarm == null) {
-                    stopSelf()
+                    startMinimalForegroundAndStop()
                     return START_NOT_STICKY
                 }
                 startRinging(alarm, isTest)
@@ -83,11 +100,42 @@ class AlarmRingService : Service() {
         return START_STICKY
     }
 
+    private fun startMinimalForegroundAndStop() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Активный будильник", NotificationManager.IMPORTANCE_HIGH)
+            )
+            val notif = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("HardAlarm")
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+        } catch (_: Exception) {
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun startRinging(alarm: AlarmItem, isTest: Boolean) {
+        if (SleepSoundService.isPlaying) {
+            try {
+                startService(Intent(this, SleepSoundService::class.java).apply {
+                    action = SleepSoundService.ACTION_STOP
+                })
+            } catch (_: Exception) {
+            }
+        }
+
         currentAlarm = alarm
         currentIsTest = isTest
         isActive = true
         isServiceRunning = true
+        ringStartMillis = System.currentTimeMillis()
 
         if (!isTest) {
             AlarmRepository.setActiveRinging(this, alarm.id, false)
@@ -105,16 +153,17 @@ class AlarmRingService : Service() {
         }
 
         acquireWakeLock()
-        if (alarm.forceMaxVolume) {
-            enforceVolume(alarm.volumePercent)
-        }
+        requestAlarmAudioFocus()
+        enforceVolume(alarm.volumePercent)
         startAudio(alarm)
         if (alarm.vibrate) {
             startVibration()
+        } else {
+            stopVibration()
         }
 
         handler.removeCallbacks(watchdogRunnable)
-        handler.postDelayed(watchdogRunnable, 700L)
+        handler.postDelayed(watchdogRunnable, 600L)
 
         launchRingActivity(alarm.id, isTest)
     }
@@ -129,8 +178,12 @@ class AlarmRingService : Service() {
 
         if (completed) {
             AlarmRepository.clearActiveRinging(this)
-            if (alarm != null && alarm.wakeUpCheck && !wasTest) {
-                AlarmScheduler.scheduleWakeUpCheck(this, alarm.id, delayMinutes = 5)
+            if (alarm != null && !wasTest) {
+                if (alarm.wakeUpCheck) {
+                    AlarmScheduler.scheduleWakeUpCheck(this, alarm.id, delayMinutes = 5)
+                } else if (alarm.autoDeleteAfterRing && alarm.repeatDays.isEmpty()) {
+                    AlarmRepository.delete(this, alarm.id)
+                }
             }
         }
 
@@ -148,19 +201,9 @@ class AlarmRingService : Service() {
         }
         toneGenerator = null
 
-        try {
-            vibrator?.cancel()
-        } catch (_: Exception) {
-        }
-        vibrator = null
-
-        try {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-        } catch (_: Exception) {
-        }
-        wakeLock = null
+        abandonAlarmAudioFocus()
+        stopVibration()
+        releaseWakeLock()
 
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -180,8 +223,37 @@ class AlarmRingService : Service() {
             AlarmScheduler.scheduleResurrect(this, alarm.id)
         }
         handler.removeCallbacks(watchdogRunnable)
+        abandonAlarmAudioFocus()
+        releaseWakeLock()
         isServiceRunning = false
         super.onDestroy()
+    }
+
+    private fun requestAlarmAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .setAcceptsDelayedFocusGain(false)
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun abandonAlarmAudioFocus() {
+        try {
+            val req = audioFocusRequest ?: return
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.abandonAudioFocusRequest(req)
+        } catch (_: Exception) {
+        }
+        audioFocusRequest = null
     }
 
     private fun launchRingActivity(alarmId: Int, isTest: Boolean) {
@@ -256,6 +328,45 @@ class AlarmRingService : Service() {
         }
     }
 
+    private fun enforcePhoneSpeakerRouting(mp: MediaPlayer?) {
+        if (mp == null) return
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                val speaker = outputs.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                }
+                if (speaker != null && mp.preferredDevice?.id != speaker.id) {
+                    mp.setPreferredDevice(speaker)
+                }
+            }
+            @Suppress("DEPRECATION")
+            if (am.isBluetoothScoOn) {
+                am.isBluetoothScoOn = false
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun resolveAlarmUris(alarm: AlarmItem): List<Uri> {
+        val list = mutableListOf<Uri>()
+        val rawUri = alarm.ringtoneUri.trim()
+        if (rawUri.isNotEmpty()) {
+            val builtIn = BuiltInRingtone.fromUriString(rawUri)
+            if (builtIn != null) {
+                list.add(builtIn.toAndroidResourceUri(this))
+            } else {
+                runCatching { Uri.parse(rawUri) }.getOrNull()?.let { list.add(it) }
+            }
+        }
+        list.add(BuiltInRingtone.WARM_MARIMBA.toAndroidResourceUri(this))
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)?.let { list.add(it) }
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)?.let { list.add(it) }
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)?.let { list.add(it) }
+        return list
+    }
+
     private fun startAudio(alarm: AlarmItem) {
         try {
             mediaPlayer?.stop()
@@ -264,17 +375,21 @@ class AlarmRingService : Service() {
         }
         mediaPlayer = null
 
-        val urisToTry = listOfNotNull(
-            alarm.ringtoneUri.takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM),
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        )
+        try {
+            toneGenerator?.stopTone()
+            toneGenerator?.release()
+        } catch (_: Exception) {
+        }
+        toneGenerator = null
+
+        val urisToTry = resolveAlarmUris(alarm)
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
+
+        val initialGain = if (alarm.gradualVolume) 0.14f else 1.0f
 
         for (uri in urisToTry) {
             try {
@@ -282,7 +397,14 @@ class AlarmRingService : Service() {
                 mp.setAudioAttributes(attrs)
                 mp.setDataSource(this, uri)
                 mp.isLooping = true
+                if (alarm.forcePhoneSpeaker) {
+                    enforcePhoneSpeakerRouting(mp)
+                }
                 mp.prepare()
+                if (alarm.forcePhoneSpeaker) {
+                    enforcePhoneSpeakerRouting(mp)
+                }
+                mp.setVolume(initialGain, initialGain)
                 mp.start()
                 mediaPlayer = mp
                 return
@@ -290,7 +412,6 @@ class AlarmRingService : Service() {
             }
         }
 
-        // Fallback synthesized loud tone if device has no ringtones
         try {
             toneGenerator = ToneGenerator(AudioManager.STREAM_ALARM, 100)
             toneGenerator?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 900)
@@ -299,6 +420,7 @@ class AlarmRingService : Service() {
     }
 
     private fun startVibration() {
+        stopVibration()
         try {
             vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -313,7 +435,16 @@ class AlarmRingService : Service() {
         }
     }
 
+    private fun stopVibration() {
+        try {
+            vibrator?.cancel()
+        } catch (_: Exception) {
+        }
+        vibrator = null
+    }
+
     private fun acquireWakeLock() {
+        releaseWakeLock()
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(
@@ -326,11 +457,22 @@ class AlarmRingService : Service() {
         }
     }
 
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+        wakeLock = null
+    }
+
     companion object {
         const val ACTION_START = "com.hardalarm.app.ACTION_START"
         const val ACTION_STOP = "com.hardalarm.app.ACTION_STOP"
         private const val CHANNEL_ID = "hard_alarm_ring_channel"
         private const val NOTIFICATION_ID = 101
+        private const val GRADUAL_DURATION_MS = 30_000L
 
         @Volatile
         var isServiceRunning: Boolean = false

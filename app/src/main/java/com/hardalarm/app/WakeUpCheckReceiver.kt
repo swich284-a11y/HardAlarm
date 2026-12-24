@@ -44,10 +44,14 @@ class WakeUpCheckReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
 
-        nm.notify(777, notif)
+        nm.notify(NOTIFICATION_ID, notif)
         try {
             context.startActivity(activityIntent)
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        const val NOTIFICATION_ID = 777
     }
 }
